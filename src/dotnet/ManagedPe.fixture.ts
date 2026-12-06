@@ -50,6 +50,8 @@ interface ManagedPeFixtureOptions {
   readonly memberRefParentRaw?: number;
   readonly memberRefRowCount?: number;
   readonly memberRefName?: string;
+  /** One name per MemberRef row; overrides memberRefName and the row count. */
+  readonly memberRefNames?: readonly string[];
   readonly memberRefSignature?: Buffer;
   /** Raw MethodDefOrRef coded values, one MethodSpec row each. */
   readonly methodSpecMethods?: readonly number[];
@@ -352,10 +354,7 @@ const assemblyRow = (
 ): Buffer =>
   Buffer.concat([
     u32(0x0000_8004),
-    u16(1),
-    u16(2),
-    u16(3),
-    u16(4),
+    ...[1, 2, 3, 4].map(u16),
     u32(flags),
     metadataIndex(0, blobSize),
     metadataIndex(name, stringSize),
@@ -370,10 +369,7 @@ const assemblyRefRow = (
   blobSize: MetadataIndexSize,
 ): Buffer =>
   Buffer.concat([
-    u16(8),
-    u16(0),
-    u16(0),
-    u16(0),
+    ...[8, 0, 0, 0].map(u16),
     u32(0),
     metadataIndex(keyOrToken, blobSize),
     metadataIndex(
@@ -844,7 +840,7 @@ const fixtureIndexWidths = ({
     [4, options.fieldRowCount ?? 1],
     [6, options.methodRowCount ?? 1],
     [8, 0],
-    [10, options.memberRefRowCount ?? 1],
+    [10, options.memberRefNames?.length ?? options.memberRefRowCount ?? 1],
     [
       12,
       options.targetFramework === null
@@ -967,17 +963,22 @@ const fixtureMetadataRows = ({
     ],
     [
       10,
-      Array.from({ length: options.memberRefRowCount ?? 1 }, (_, index) =>
-        memberRefRow({
-          name: cycleName(indexes.memberRefNames, index),
-          signature: indexes.constructorSignature,
-          stringSize: heapSizes.strings,
-          blobSize: heapSizes.blobs,
-          parentSize: widths.memberRefParent,
-          ...(options.memberRefParentRaw === undefined
-            ? {}
-            : { parentRaw: options.memberRefParentRaw }),
-        }),
+      Array.from(
+        {
+          length:
+            options.memberRefNames?.length ?? options.memberRefRowCount ?? 1,
+        },
+        (_, index) =>
+          memberRefRow({
+            name: cycleName(indexes.memberRefNames, index),
+            signature: indexes.constructorSignature,
+            stringSize: heapSizes.strings,
+            blobSize: heapSizes.blobs,
+            parentSize: widths.memberRefParent,
+            ...(options.memberRefParentRaw === undefined
+              ? {}
+              : { parentRaw: options.memberRefParentRaw }),
+          }),
       ),
     ],
     [12, customAttributeRows({ options, indexes, heapSizes }, widths)],
@@ -1114,11 +1115,11 @@ const buildManagedFixtureMetadata = (
     methodName,
     (index) => strings.add(`Method${String(index)}`),
   );
-  const memberRefNames = distinctNames(
-    options.memberRefRowCount ?? 1,
-    constructorName,
-    (index) => strings.add(`Member${String(index)}`),
-  );
+  const memberRefNames =
+    options.memberRefNames?.map((name) => strings.add(name)) ??
+    distinctNames(options.memberRefRowCount ?? 1, constructorName, (index) =>
+      strings.add(`Member${String(index)}`),
+    );
   const pinvokeModuleName =
     options.pinvoke === undefined
       ? null
@@ -1597,8 +1598,10 @@ export const buildManagedNestedTypeFixture = ({
 };
 
 /** Build a syntactically valid PE32 fixture with no CLI directory. */
-export const buildNativePeFixture = (): Buffer => {
-  const image = buildManagedPeFixture();
+export const buildNativePeFixture = (
+  options: Pick<ManagedPeFixtureOptions, "references"> = {},
+): Buffer => {
+  const image = buildManagedPeFixture(options);
   const cliDirectory = 0x84 + 20 + 96 + 14 * 8;
   image.writeUInt32LE(0, cliDirectory);
   image.writeUInt32LE(0, cliDirectory + 4);
